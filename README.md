@@ -390,4 +390,286 @@ jobs:
               private File result;
 
               @Override protected void onCreate(Bundle b) {
-                  su
+                  super.onCreate(b);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 64, 48, 48);
+                  TextView title = new TextView(this);
+                  title.setText("HTML to APK");
+                  title.setTextSize(28);
+                  title.setTextColor(Color.rgb(21, 101, 192));
+                  name = new EditText(this);
+                  name.setHint("অ্যাপের নাম (সর্বোচ্চ ৩০ অক্ষর)");
+                  preview = new ImageView(this);
+                  status = new TextView(this);
+                  status.setTextSize(16);
+                  status.setText("HTML অথবা ZIP ফাইল বাছাই করুন");
+                  box.addView(title);
+                  box.addView(name);
+                  box.addView(button("১. HTML / ZIP ফাইল বাছাই", v -> pick(1, "*/*")));
+                  box.addView(button("২. আইকন বাছাই (ইচ্ছা হলে)", v -> pick(3, "image/*")));
+                  box.addView(preview, new LinearLayout.LayoutParams(192, 192));
+                  box.addView(button("৩. APK তৈরি ও সেভ", v -> make()));
+                  box.addView(status);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
+              }
+
+              private Button button(String text, android.view.View.OnClickListener l) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setOnClickListener(l);
+                  return b;
+              }
+
+              private void pick(int req, String type) {
+                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType(type);
+                  startActivityForResult(i, req);
+              }
+
+              private void make() {
+                  String n = name.getText().toString().trim();
+                  if (site == null || n.isEmpty() || n.length() > 30) {
+                      status.setText("ফাইল বাছাই করুন ও ৩০ অক্ষরের মধ্যে নাম দিন");
+                      return;
+                  }
+                  status.setText("তৈরি হচ্ছে...");
+                  new Thread(() -> {
+                      try {
+                          result = build(n);
+                          runOnUiThread(() -> {
+                              Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                              i.addCategory(Intent.CATEGORY_OPENABLE);
+                              i.setType("application/vnd.android.package-archive");
+                              i.putExtra(Intent.EXTRA_TITLE, n + ".apk");
+                              startActivityForResult(i, 2);
+                          });
+                      } catch (Exception e) {
+                          runOnUiThread(() -> status.setText("সমস্যা: " + e));
+                      }
+                  }).start();
+              }
+
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  if (res != RESULT_OK || data == null) return;
+                  Uri uri = data.getData();
+                  try {
+                      if (req == 2) {
+                          try (InputStream in = new FileInputStream(result);
+                               OutputStream out = getContentResolver().openOutputStream(uri)) {
+                              out.write(read(in));
+                          }
+                          status.setText("APK সেভ হয়েছে");
+                          return;
+                      }
+                      byte[] d;
+                      try (InputStream in = getContentResolver().openInputStream(uri)) {
+                          d = read(in);
+                      }
+                      if (req == 1) {
+                          site = null;
+                          site = load(d);
+                          status.setText("নেওয়া হয়েছে: " + site.size() + " টি ফাইল");
+                      } else {
+                          Bitmap bm = BitmapFactory.decodeByteArray(d, 0, d.length);
+                          if (bm == null) throw new IOException("ছবি পড়া যায়নি");
+                          Bitmap small = Bitmap.createScaledBitmap(bm, 192, 192, true);
+                          ByteArrayOutputStream o = new ByteArrayOutputStream();
+                          small.compress(Bitmap.CompressFormat.PNG, 100, o);
+                          icon = o.toByteArray();
+                          preview.setImageBitmap(small);
+                      }
+                  } catch (Exception e) {
+                      status.setText("সমস্যা: " + e.getMessage());
+                  }
+              }
+
+              // A ZIP keeps its folders; the folder that holds index.html becomes the root
+              static Map<String, byte[]> load(byte[] d) throws IOException {
+                  Map<String, byte[]> out = new LinkedHashMap<>();
+                  if (d.length < 2 || d[0] != 'P' || d[1] != 'K') {
+                      out.put("index.html", d);
+                      return out;
+                  }
+                  Map<String, byte[]> all = new LinkedHashMap<>();
+                  long total = 0;
+                  try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(d))) {
+                      for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
+                          if (e.isDirectory() || e.getName().startsWith("__MACOSX")) continue;
+                          byte[] f = read(in);
+                          total += f.length;
+                          if (total > 80_000_000) throw new IOException("ZIP ফাইলটি অনেক বড়");
+                          all.put(e.getName(), f);
+                      }
+                  }
+                  String root = null;
+                  for (String k : all.keySet()) {
+                      if (k.equals("index.html") || k.endsWith("/index.html")) {
+                          String r = k.substring(0, k.length() - "index.html".length());
+                          if (root == null || r.length() < root.length()) root = r;
+                      }
+                  }
+                  if (root == null) throw new IOException("ZIP-এ index.html নেই");
+                  for (Map.Entry<String, byte[]> e : all.entrySet()) {
+                      if (e.getKey().startsWith(root)) out.put(e.getKey().substring(root.length()), e.getValue());
+                  }
+                  return out;
+              }
+
+              private static byte[] read(InputStream in) throws IOException {
+                  ByteArrayOutputStream o = new ByteArrayOutputStream();
+                  byte[] buf = new byte[8192];
+                  for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                  return o.toByteArray();
+              }
+
+              // Replaces a UTF-16 string in the binary manifest with one of equal length
+              private static void patch(byte[] data, String from, String to) throws IOException {
+                  byte[] a = from.getBytes(StandardCharsets.UTF_16LE);
+                  byte[] b = to.getBytes(StandardCharsets.UTF_16LE);
+                  int hits = 0;
+                  for (int i = 0; i + a.length <= data.length; i++) {
+                      int j = 0;
+                      while (j < a.length && data[i + j] == a[j]) j++;
+                      if (j == a.length) {
+                          System.arraycopy(b, 0, data, i, b.length);
+                          hits++;
+                      }
+                  }
+                  if (hits == 0) throw new IOException("Template text not found: " + from);
+              }
+
+              private File build(String appName) throws Exception {
+                  // Same name gives same package, so a rebuilt app installs as an update
+                  byte[] h = MessageDigest.getInstance("SHA-256").digest(appName.getBytes(StandardCharsets.UTF_8));
+                  StringBuilder id = new StringBuilder("com.h2a.gen.");
+                  for (int i = 0; i < 8; i++) id.append((char) ('a' + (h[i] & 255) % 26));
+                  StringBuilder label = new StringBuilder(appName);
+                  while (label.length() < 30) label.append(' ');
+
+                  File unsigned = new File(getCacheDir(), "unsigned.apk");
+                  File signed = new File(getCacheDir(), "signed.apk");
+                  Count count = new Count(new FileOutputStream(unsigned));
+                  try (ZipInputStream in = new ZipInputStream(getAssets().open("template.apk"));
+                       ZipOutputStream out = new ZipOutputStream(count)) {
+                      for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
+                          if (e.getName().startsWith("assets/www/")) continue;
+                          byte[] d = read(in);
+                          if (e.getName().equals("AndroidManifest.xml")) {
+                              patch(d, "com.h2a.gen.aaaaaaaa", id.toString());
+                              patch(d, "APPNAME_______________________", label.toString());
+                          }
+                          if (icon != null && e.getName().startsWith("res/") && e.getName().endsWith(".png")) d = icon;
+                          put(out, count, e.getName(), d, e.getMethod() == ZipEntry.STORED);
+                      }
+                      for (Map.Entry<String, byte[]> f : site.entrySet()) {
+                          put(out, count, "assets/www/" + f.getKey(), f.getValue(), false);
+                      }
+                  }
+
+                  KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                  ks.load(null);
+                  if (!ks.containsAlias("h2a")) {
+                      KeyPairGenerator g = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
+                      g.initialize(new KeyGenParameterSpec.Builder("h2a", KeyProperties.PURPOSE_SIGN)
+                              .setKeySize(2048)
+                              .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA512)
+                              .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                              .build());
+                      g.generateKeyPair();
+                  }
+                  ApkSigner.SignerConfig signer = new ApkSigner.SignerConfig.Builder("h2a",
+                          (PrivateKey) ks.getKey("h2a", null),
+                          Collections.singletonList((X509Certificate) ks.getCertificate("h2a"))).build();
+                  signed.delete();
+                  new ApkSigner.Builder(Collections.singletonList(signer))
+                          .setInputApk(unsigned).setOutputApk(signed)
+                          .setMinSdkVersion(29)
+                          .setV1SigningEnabled(false).setV2SigningEnabled(true)
+                          .build().sign();
+                  return signed;
+              }
+
+              private static void put(ZipOutputStream out, Count count, String name, byte[] d, boolean stored)
+                      throws IOException {
+                  ZipEntry e = new ZipEntry(name);
+                  if (stored) {
+                      CRC32 crc = new CRC32();
+                      crc.update(d);
+                      e.setMethod(ZipEntry.STORED);
+                      e.setSize(d.length);
+                      e.setCompressedSize(d.length);
+                      e.setCrc(crc.getValue());
+                      out.flush();
+                      long start = count.n + 30 + name.getBytes(StandardCharsets.UTF_8).length;
+                      int pad = (int) ((4 - start % 4) % 4);
+                      if (pad > 0) {
+                          byte[] extra = new byte[4 + pad]; // 4-byte header keeps the same alignment
+                          extra[0] = 0x35;
+                          extra[1] = (byte) 0xd9;
+                          extra[2] = (byte) pad;
+                          e.setExtra(extra);
+                      }
+                  }
+                  out.putNextEntry(e);
+                  out.write(d);
+                  out.closeEntry();
+              }
+
+              private static class Count extends FilterOutputStream {
+                  long n;
+                  Count(OutputStream o) { super(o); }
+                  @Override public void write(int b) throws IOException { out.write(b); n++; }
+                  @Override public void write(byte[] b, int off, int len) throws IOException {
+                      out.write(b, off, len);
+                      n += len;
+                  }
+              }
+          }
+          EOF_FILE
+          mkdir -p template/src/main/assets
+          cat > template/src/main/assets/download.js <<'EOF_FILE'
+          (function () {
+            if (window.__dl || !window.Android) return;
+            window.__dl = true;
+            window.print = () => Android.printPage();
+            let queue = Promise.resolve();
+            const b64 = blob => new Promise(res => {
+              const r = new FileReader();
+              r.onload = () => res(r.result.slice(r.result.indexOf(';base64,') + 8));
+              r.readAsDataURL(blob);
+            });
+            function save(url, name) {
+              const data = fetch(url).then(r => r.blob()); // start now, before the page revokes the link
+              queue = queue.then(async () => {
+                const blob = await data, mime = blob.type.split(';')[0] || 'application/octet-stream';
+                const ext = (mime.split('/')[1] || 'bin').split('+')[0].replace('octet-stream', 'bin').replace('plain', 'txt');
+                const file = name || 'file_' + Date.now() + '.' + ext;
+                let ok = Android.begin(file, mime);
+                for (let i = 0; ok && i < blob.size; i += 262144) ok = Android.chunk(await b64(blob.slice(i, i + 262144)));
+                ok = Android.end() && ok;
+                Android.toast(ok ? 'Saved: ' + file : 'Save failed: ' + file);
+              }).catch(e => Android.toast('Save failed: ' + e));
+            }
+            const local = a => a && a.href && /^(blob|data):/.test(a.href);
+            const click = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+              if (local(this)) save(this.href, this.download); else click.call(this);
+            };
+            document.addEventListener('click', e => {
+              const a = e.target.closest && e.target.closest('a');
+              if (local(a)) { e.preventDefault(); save(a.href, a.download); }
+            }, true);
+          })();
+          EOF_FILE
+          mkdir -p template/src/main/res/drawable-nodpi
+          echo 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 | base64 -d > template/src/main/res/drawable-nodpi/icon.png
+      - name: Build
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: html-to-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
